@@ -12,39 +12,105 @@ jobs:
   nightly:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - id: checkout
+        uses: actions/checkout@v6
 
       # Nightly is intentionally a canary. This workflow has no issue-write
       # permission, even when the compatibility test fails.
-      - name: Setup poof
+      - id: setup-poof
+        name: Setup poof
         uses: pirafrank/poof@v0.6.2
         with:
           version: v0.6.2
 
-      - name: Install compatibility tools
+      - id: install-tools
+        name: Install compatibility tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes tmux
+          sudo apt-get install --yes tmux jq
 
-      - name: Install Yazi nightly with poof
+      - id: install-yazi
+        name: Install Yazi nightly with poof
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: poof install sxyazi/yazi -t nightly
-      - name: Run Yazi nightly compatibility harness
+        run: |
+          for attempt in 1 2 3; do
+            if poof install sxyazi/yazi -t nightly; then
+              exit 0
+            fi
+            if (( attempt < 3 )); then
+              backoff=$((attempt * 5))
+              echo "poof install failed (attempt $attempt/3); retrying in ${backoff}s..." >&2
+              sleep "$backoff"
+            fi
+          done
+          exit 1
+
+      - id: harness
+        name: Run Yazi nightly compatibility harness
         env:
           YAZI_VERSION: nightly
-          TEST_ROOT: ${{ runner.temp }}/what-size-e2e-nightly-nightly
-        run: tests/e2e/run.sh
-      - name: Package nightly diagnostics
-        if: always()
+          TEST_ROOT: ${{ runner.temp }}/what-size-e2e-nightly-run${{ github.run_id }}-att${{ github.run_attempt }}
+        run: tests/e2e/run-with-retry.sh
+
+      - id: package
+        name: Package nightly diagnostics
+        if: always() && steps.harness.outcome == 'failure'
         env:
           YAZI_VERSION: nightly
-          TEST_ROOT: ${{ runner.temp }}/what-size-e2e-nightly-nightly
-        run: tests/e2e/package-diagnostics.sh
-      - name: Upload nightly diagnostics
-        if: failure()
+          BASE_TEST_ROOT: ${{ runner.temp }}/what-size-e2e-nightly-run${{ github.run_id }}-att${{ github.run_attempt }}
+        run: |
+          TEST_ROOT="$BASE_TEST_ROOT/try1" HARNESS_ATTEMPT=1 HARNESS_OUTCOME=failure \
+            tests/e2e/package-diagnostics.sh
+          if [[ -d "$BASE_TEST_ROOT/try2/diagnostics" ]]; then
+            TEST_ROOT="$BASE_TEST_ROOT/try2" HARNESS_ATTEMPT=2 HARNESS_OUTCOME=failure \
+              tests/e2e/package-diagnostics.sh
+          fi
+
+      - id: upload
+        name: Upload nightly diagnostics
+        if: always() && steps.harness.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
-          name: what-size-yazi-nightly-diagnostics
-          path: what-size-yazi-nightly-diagnostics.tar.gz
+          name: what-size-yazi-nightly-run${{ github.run_id }}-att${{ github.run_attempt }}-diagnostics
+          path: |
+            what-size-yazi-*-diagnostics.tar.gz
+            ${{ env.FINAL_RESULT_JSON }}
+          if-no-files-found: warn
           retention-days: 90
+
+      - id: summary
+        name: Write nightly job summary
+        if: always()
+        env:
+          HARNESS_OUTCOME: ${{ steps.harness.outcome }}
+          INSTALL_OUTCOME: ${{ steps.install-yazi.outcome }}
+          TOOLS_OUTCOME: ${{ steps.install-tools.outcome }}
+          POOF_OUTCOME: ${{ steps.setup-poof.outcome }}
+          PACKAGE_OUTCOME: ${{ steps.package.outcome }}
+        run: |
+          {
+            echo "### Yazi Nightly Canary"
+            if [[ "$HARNESS_OUTCOME" == "skipped" ]]; then
+              echo "- **Outcome:** Infrastructure / setup failure (harness did not run)"
+              echo "- **Category:** \`infrastructure\`"
+              echo "- **Diagnostics:** Unavailable (setup-poof=${POOF_OUTCOME}, install-tools=${TOOLS_OUTCOME}, install-yazi=${INSTALL_OUTCOME})"
+            elif [[ -n "${FINAL_RESULT_JSON:-}" && -f "${FINAL_RESULT_JSON}" ]]; then
+              echo "- **Outcome:** $(jq -r '.outcome' "$FINAL_RESULT_JSON")"
+              echo "- **Category:** \`$(jq -r '.category' "$FINAL_RESULT_JSON")\`"
+              echo "- **Phase:** \`$(jq -r '.phase' "$FINAL_RESULT_JSON")\`"
+              echo "- **Flaky:** $(jq -r '.flaky' "$FINAL_RESULT_JSON")"
+              echo "- **Attempts:** $(jq -r '.attempts' "$FINAL_RESULT_JSON")"
+              echo "- **Yazi build:** \`$(jq -r '.yazi_build' "$FINAL_RESULT_JSON")\`"
+              reason="$(jq -r '.reason // empty' "$FINAL_RESULT_JSON")"
+              if [[ -n "$reason" ]]; then
+                echo "- **Reason:** ${reason}"
+              fi
+              if [[ "$PACKAGE_OUTCOME" == "failure" ]]; then
+                echo "- **Packaging:** Failed (`diagnostics`)"
+              fi
+            else
+              echo "- **Outcome:** ${HARNESS_OUTCOME}"
+              echo "- **Category:** \`unknown\` (final-result.json unavailable)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

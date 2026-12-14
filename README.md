@@ -126,7 +126,8 @@ Install these tools before running the development recipes:
 - `stylua` for Lua formatting; install it with `just setup-stylua`
 - [poof](https://poof.fpira.com/) for Yazi and StyLua installation and version selection
 - `tmux` for the real TUI compatibility test
-- `git`, `curl`, `realpath`, `head`, `grep`, `find`, `date`, and `tar` for tests and diagnostics
+- `jq` for structured diagnostic output and CI result classification
+- `git`, `curl`, `realpath`, `dirname`, `head`, `grep`, `find`, `date`, and `tar` for tests and diagnostics
 
 The active `yazi` and `ya` executables must be available in `PATH` and must report the same version. Use poof to select them before running `just test`:
 
@@ -187,12 +188,20 @@ tests/e2e/run.sh
 
 By default, the test setup uses whichever `yazi` and `ya` versions are active in `PATH`. Set `YAZI_VERSION=26.9.1` or `YAZI_VERSION=nightly` when you want strict validation against the selected version.
 
-Under the hood, the tests run a real Yazi TUI in a tmux pseudo-terminal. The test setup is designed to be isolated and deterministic:
+Under the hood, the tests run a real Yazi TUI in an isolated per-attempt tmux server (`tmux -L ... -f ...`). The test setup is designed to be isolated and deterministic:
 
-- The test setup sets isolated `HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME` for Yazi only
-- It uses a deterministic 4096-byte fixture
+- The test setup sets isolated `HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, and `XDG_RUNTIME_DIR` for Yazi only
+- It uses a two-file fixture (`a-selected.dat` at 4096 bytes and `b-unselected.dat` at 8192 bytes) so directory (`12.00 KB`) and selected (`4.00 KB`) totals are distinct and cannot be satisfied by stale status text
+- Hover and selection transitions are synchronized via an E2E-only `init.lua` status probe (`[E2E:hov=...;sel=...]`) before assertions run
 - `yazi` and `ya` are resolved from PATH; their binaries remain available
-- Yazi's state/config/logs are written under the temporary test directory
+- Yazi's state/config/logs and structured diagnostics (`$TEST_ROOT/diagnostics/result.json`) are written under the per-attempt temporary test directory
+
+### Failure categories, diagnostics, and retry policy
+
+- **Diagnostics:** Every harness run initializes `$TEST_ROOT/diagnostics/` before risky operations and records `result.json`, `metadata.txt`, `environment.txt`, rendered screens, pane status, and `yazi.log` via an `EXIT` finalizer. On CI failure, `tests/e2e/package-diagnostics.sh` archives each attempt into a unique per-attempt `.tar.gz` artifact.
+- **Retry policy:** `tests/e2e/run-with-retry.sh` runs one independent confirmation attempt (with a fresh `TEST_ROOT`, tmux socket, and client ID, reusing the same pinned checkout and resolved binaries) for `startup_inconclusive`, `functional_candidate`, `harness`, or `unknown` failures. Permanent `binary_validation` or `infrastructure` errors are not retried by the harness. A fail-then-pass is classified as `flaky` and kept non-green without opening an issue.
+- **Failure categories:** `infrastructure`, `binary_validation`, `harness`, `startup_inconclusive`, `functional_candidate`, `functional_confirmed`, `diagnostics`, and `unknown`. Only `functional_confirmed` (reproducible equivalent functional failures on scheduled stable runs) creates or updates a compatibility issue.
+- **Regression and stress scripts:** Run `tests/e2e/test-lib.sh` and `tests/e2e/test-diagnostics.sh` for fault-injected shell regression tests (no Yazi binary required), or `tests/e2e/stress.sh` for repeated sequential/parallel real E2E runs.
 
 When running locally:
 

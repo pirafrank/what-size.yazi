@@ -2,6 +2,7 @@
 set -Eeuo pipefail
 
 if command -v poof >/dev/null 2>&1; then
+    # shellcheck disable=SC2317
     return 0 2>/dev/null || exit 0
 fi
 
@@ -18,7 +19,8 @@ curl -fsSL https://poof.fpira.com/install.sh | sh
 
 # The installer may place poof in a user-local directory that is not in the
 # current shell's PATH yet. Add the documented user locations before probing.
-export PATH="${HOME}/.local/bin:${PATH}"
+local_home="${ORIG_HOME:-$HOME}"
+export PATH="${local_home}/.local/bin:${PATH}"
 hash -r
 
 if command -v poof >/dev/null 2>&1; then
@@ -28,6 +30,7 @@ if command -v poof >/dev/null 2>&1; then
 fi
 
 if ! command -v poof >/dev/null 2>&1; then
+    # shellcheck disable=SC2016
     echo 'poof is not available on PATH; run `poof enable` and retry' >&2
     exit 1
 fi

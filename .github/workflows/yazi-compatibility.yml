@@ -69,56 +69,141 @@ jobs:
         yazi-version: ${{ fromJSON(needs.resolve-scheduled-stable.outputs.versions) }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - id: checkout
+        uses: actions/checkout@v6
 
       # Setup poof is the trusted CI bootstrap. The harness intentionally does
       # not install tools from the network when running on GitHub Actions.
-      - name: Setup poof
+      - id: setup-poof
+        name: Setup poof
         uses: pirafrank/poof@v0.6.2
         with:
           version: v0.6.2
 
-      - name: Install compatibility tools
+      - id: install-tools
+        name: Install compatibility tools
         run: |
           sudo apt-get update
           sudo apt-get install --yes tmux jq
 
-      - name: Install Yazi with poof
+      - id: install-yazi
+        name: Install Yazi with poof
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: poof install sxyazi/yazi -t "${{ matrix.yazi-version }}"
-      - name: Run Yazi compatibility harness
+          TARGET_VERSION: ${{ matrix.yazi-version }}
+        run: |
+          for attempt in 1 2 3; do
+            if poof install sxyazi/yazi -t "$TARGET_VERSION"; then
+              exit 0
+            fi
+            if (( attempt < 3 )); then
+              backoff=$((attempt * 5))
+              echo "poof install failed (attempt $attempt/3); retrying in ${backoff}s..." >&2
+              sleep "$backoff"
+            fi
+          done
+          exit 1
+
+      - id: harness
+        name: Run Yazi compatibility harness
         env:
           YAZI_VERSION: ${{ matrix.yazi-version }}
-          TEST_ROOT: ${{ runner.temp }}/what-size-e2e-stable-${{ matrix.yazi-version }}
-        run: tests/e2e/run.sh
-      - name: Package diagnostics
+          TEST_ROOT: ${{ runner.temp }}/what-size-e2e-stable-${{ matrix.yazi-version }}-run${{ github.run_id }}-att${{ github.run_attempt }}
+        run: tests/e2e/run-with-retry.sh
+
+      - id: package
+        name: Package diagnostics
+        if: always() && steps.harness.outcome == 'failure'
+        env:
+          YAZI_VERSION: ${{ matrix.yazi-version }}
+          BASE_TEST_ROOT: ${{ runner.temp }}/what-size-e2e-stable-${{ matrix.yazi-version }}-run${{ github.run_id }}-att${{ github.run_attempt }}
+        run: |
+          TEST_ROOT="$BASE_TEST_ROOT/try1" HARNESS_ATTEMPT=1 HARNESS_OUTCOME=failure \
+            tests/e2e/package-diagnostics.sh
+          if [[ -d "$BASE_TEST_ROOT/try2/diagnostics" ]]; then
+            TEST_ROOT="$BASE_TEST_ROOT/try2" HARNESS_ATTEMPT=2 HARNESS_OUTCOME=failure \
+              tests/e2e/package-diagnostics.sh
+          fi
+
+      - id: upload
+        name: Upload diagnostics
+        if: always() && steps.harness.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: what-size-yazi-${{ matrix.yazi-version }}-run${{ github.run_id }}-att${{ github.run_attempt }}-diagnostics
+          path: |
+            what-size-yazi-*-diagnostics.tar.gz
+            ${{ env.FINAL_RESULT_JSON }}
+          if-no-files-found: warn
+          retention-days: 90
+
+      - id: summary
+        name: Write job summary
         if: always()
         env:
           YAZI_VERSION: ${{ matrix.yazi-version }}
-          TEST_ROOT: ${{ runner.temp }}/what-size-e2e-stable-${{ matrix.yazi-version }}
-        run: tests/e2e/package-diagnostics.sh
-      - name: Upload diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: what-size-yazi-${{ matrix.yazi-version }}-diagnostics
-          path: ${{ env.DIAGNOSTIC_ARCHIVE }}
-          retention-days: 90
-      - name: Create or update stable compatibility issue
-        if: failure() && github.event_name == 'schedule'
+          HARNESS_OUTCOME: ${{ steps.harness.outcome }}
+          INSTALL_OUTCOME: ${{ steps.install-yazi.outcome }}
+          TOOLS_OUTCOME: ${{ steps.install-tools.outcome }}
+          POOF_OUTCOME: ${{ steps.setup-poof.outcome }}
+          PACKAGE_OUTCOME: ${{ steps.package.outcome }}
+        run: |
+          {
+            echo "### Yazi Compatibility (${YAZI_VERSION})"
+            if [[ "$HARNESS_OUTCOME" == "skipped" ]]; then
+              echo "- **Outcome:** Infrastructure / setup failure (harness did not run)"
+              echo "- **Category:** \`infrastructure\`"
+              echo "- **Diagnostics:** Unavailable (setup-poof=${POOF_OUTCOME}, install-tools=${TOOLS_OUTCOME}, install-yazi=${INSTALL_OUTCOME})"
+            elif [[ -n "${FINAL_RESULT_JSON:-}" && -f "${FINAL_RESULT_JSON}" ]]; then
+              echo "- **Outcome:** $(jq -r '.outcome' "$FINAL_RESULT_JSON")"
+              echo "- **Category:** \`$(jq -r '.category' "$FINAL_RESULT_JSON")\`"
+              echo "- **Phase:** \`$(jq -r '.phase' "$FINAL_RESULT_JSON")\`"
+              echo "- **Flaky:** $(jq -r '.flaky' "$FINAL_RESULT_JSON")"
+              echo "- **Confirmed regression:** $(jq -r '.confirmed_regression' "$FINAL_RESULT_JSON")"
+              echo "- **Attempts:** $(jq -r '.attempts' "$FINAL_RESULT_JSON")"
+              echo "- **Yazi build:** \`$(jq -r '.yazi_build' "$FINAL_RESULT_JSON")\`"
+              reason="$(jq -r '.reason // empty' "$FINAL_RESULT_JSON")"
+              if [[ -n "$reason" ]]; then
+                echo "- **Reason:** ${reason}"
+              fi
+              if [[ "$PACKAGE_OUTCOME" == "failure" ]]; then
+                echo "- **Packaging:** Failed (`diagnostics`)"
+              fi
+            else
+              echo "- **Outcome:** ${HARNESS_OUTCOME}"
+              echo "- **Category:** \`unknown\` (final-result.json unavailable)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - id: issue
+        name: Create or update stable compatibility issue
+        if: failure() && github.event_name == 'schedule' && steps.harness.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ matrix.yazi-version }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           COMMIT: ${{ github.sha }}
-          ARTIFACT: what-size-yazi-${{ matrix.yazi-version }}-diagnostics
-          TEST_ROOT: ${{ runner.temp }}/what-size-e2e-stable-${{ matrix.yazi-version }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          ARTIFACT: what-size-yazi-${{ matrix.yazi-version }}-run${{ github.run_id }}-att${{ github.run_attempt }}-diagnostics
         run: |
-          scenario=$(cat "$TEST_ROOT/diagnostics/failed-scenario" 2>/dev/null || echo unknown)
+          if [[ -z "${FINAL_RESULT_JSON:-}" || ! -f "${FINAL_RESULT_JSON}" ]]; then
+            echo "Skipping issue creation: FINAL_RESULT_JSON is unavailable." >&2
+            exit 0
+          fi
+
+          confirmed="$(jq -r '.confirmed_regression // false' "$FINAL_RESULT_JSON")"
+          category="$(jq -r '.category // "unknown"' "$FINAL_RESULT_JSON")"
+          if [[ "$confirmed" != "true" || "$category" != "functional_confirmed" ]]; then
+            echo "Skipping issue creation: not a confirmed functional regression (confirmed=$confirmed, category=$category)." >&2
+            exit 0
+          fi
+
+          phase="$(jq -r '.phase // "unknown"' "$FINAL_RESULT_JSON")"
+          yazi_build="$(jq -r '.yazi_build // "unknown"' "$FINAL_RESULT_JSON")"
+          reason="$(jq -r '.reason // "unknown"' "$FINAL_RESULT_JSON")"
           title="Compatibility: Yazi $VERSION"
           number=$(gh issue list --state open --search "in:title $title" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n1)
-          body=$(printf 'Automatic compatibility testing detected a failure with Yazi %s.\n\nwhat-size commit: %s\nYazi version: %s\nFailed scenario: %s\nWorkflow run: %s\n\nDiagnostics artifact: %s' "$VERSION" "$COMMIT" "$VERSION" "$scenario" "$RUN_URL" "$ARTIFACT")
+          body=$(printf 'Automatic compatibility testing confirmed a reproducible functional regression with Yazi %s.\n\n- what-size commit: `%s`\n- Yazi version: `%s`\n- Yazi build: `%s`\n- Failed phase: `%s`\n- Category: `%s`\n- Reason: %s\n- Run attempt: %s\n- Workflow run: %s\n- Diagnostics artifact: `%s`' "$VERSION" "$COMMIT" "$VERSION" "$yazi_build" "$phase" "$category" "$reason" "$RUN_ATTEMPT" "$RUN_URL" "$ARTIFACT")
           if [[ -n "$number" ]]; then
             gh issue comment "$number" --body "$body"
           else
@@ -140,38 +225,106 @@ jobs:
         yazi-version: ${{ fromJSON(needs.resolve-pr-stable.outputs.versions) }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - id: checkout
+        uses: actions/checkout@v6
 
       # PR jobs have read-only permissions and exercise the checked-out source.
-      - name: Setup poof
+      - id: setup-poof
+        name: Setup poof
         uses: pirafrank/poof@v0.6.2
         with:
           version: v0.6.2
 
-      - name: Install compatibility tools
+      - id: install-tools
+        name: Install compatibility tools
         run: |
           sudo apt-get update
           sudo apt-get install --yes tmux jq
 
-      - name: Install Yazi with poof
+      - id: install-yazi
+        name: Install Yazi with poof
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: poof install sxyazi/yazi -t "${{ matrix.yazi-version }}"
-      - name: Run Yazi compatibility harness
+          TARGET_VERSION: ${{ matrix.yazi-version }}
+        run: |
+          for attempt in 1 2 3; do
+            if poof install sxyazi/yazi -t "$TARGET_VERSION"; then
+              exit 0
+            fi
+            if (( attempt < 3 )); then
+              backoff=$((attempt * 5))
+              echo "poof install failed (attempt $attempt/3); retrying in ${backoff}s..." >&2
+              sleep "$backoff"
+            fi
+          done
+          exit 1
+
+      - id: harness
+        name: Run Yazi compatibility harness
         env:
           YAZI_VERSION: ${{ matrix.yazi-version }}
-          TEST_ROOT: ${{ runner.temp }}/what-size-e2e-stable-${{ matrix.yazi-version }}
-        run: tests/e2e/run.sh
-      - name: Package diagnostics
+          TEST_ROOT: ${{ runner.temp }}/what-size-e2e-stable-${{ matrix.yazi-version }}-run${{ github.run_id }}-att${{ github.run_attempt }}
+        run: tests/e2e/run-with-retry.sh
+
+      - id: package
+        name: Package diagnostics
+        if: always() && steps.harness.outcome == 'failure'
+        env:
+          YAZI_VERSION: ${{ matrix.yazi-version }}
+          BASE_TEST_ROOT: ${{ runner.temp }}/what-size-e2e-stable-${{ matrix.yazi-version }}-run${{ github.run_id }}-att${{ github.run_attempt }}
+        run: |
+          TEST_ROOT="$BASE_TEST_ROOT/try1" HARNESS_ATTEMPT=1 HARNESS_OUTCOME=failure \
+            tests/e2e/package-diagnostics.sh
+          if [[ -d "$BASE_TEST_ROOT/try2/diagnostics" ]]; then
+            TEST_ROOT="$BASE_TEST_ROOT/try2" HARNESS_ATTEMPT=2 HARNESS_OUTCOME=failure \
+              tests/e2e/package-diagnostics.sh
+          fi
+
+      - id: upload
+        name: Upload diagnostics
+        if: always() && steps.harness.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: what-size-yazi-${{ matrix.yazi-version }}-run${{ github.run_id }}-att${{ github.run_attempt }}-diagnostics
+          path: |
+            what-size-yazi-*-diagnostics.tar.gz
+            ${{ env.FINAL_RESULT_JSON }}
+          if-no-files-found: warn
+          retention-days: 90
+
+      - id: summary
+        name: Write job summary
         if: always()
         env:
           YAZI_VERSION: ${{ matrix.yazi-version }}
-          TEST_ROOT: ${{ runner.temp }}/what-size-e2e-stable-${{ matrix.yazi-version }}
-        run: tests/e2e/package-diagnostics.sh
-      - name: Upload diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: what-size-yazi-${{ matrix.yazi-version }}-diagnostics
-          path: what-size-yazi-${{ matrix.yazi-version }}-diagnostics.tar.gz
-          retention-days: 90
+          HARNESS_OUTCOME: ${{ steps.harness.outcome }}
+          INSTALL_OUTCOME: ${{ steps.install-yazi.outcome }}
+          TOOLS_OUTCOME: ${{ steps.install-tools.outcome }}
+          POOF_OUTCOME: ${{ steps.setup-poof.outcome }}
+          PACKAGE_OUTCOME: ${{ steps.package.outcome }}
+        run: |
+          {
+            echo "### Yazi Compatibility PR Check (${YAZI_VERSION})"
+            if [[ "$HARNESS_OUTCOME" == "skipped" ]]; then
+              echo "- **Outcome:** Infrastructure / setup failure (harness did not run)"
+              echo "- **Category:** \`infrastructure\`"
+              echo "- **Diagnostics:** Unavailable (setup-poof=${POOF_OUTCOME}, install-tools=${TOOLS_OUTCOME}, install-yazi=${INSTALL_OUTCOME})"
+            elif [[ -n "${FINAL_RESULT_JSON:-}" && -f "${FINAL_RESULT_JSON}" ]]; then
+              echo "- **Outcome:** $(jq -r '.outcome' "$FINAL_RESULT_JSON")"
+              echo "- **Category:** \`$(jq -r '.category' "$FINAL_RESULT_JSON")\`"
+              echo "- **Phase:** \`$(jq -r '.phase' "$FINAL_RESULT_JSON")\`"
+              echo "- **Flaky:** $(jq -r '.flaky' "$FINAL_RESULT_JSON")"
+              echo "- **Attempts:** $(jq -r '.attempts' "$FINAL_RESULT_JSON")"
+              echo "- **Yazi build:** \`$(jq -r '.yazi_build' "$FINAL_RESULT_JSON")\`"
+              reason="$(jq -r '.reason // empty' "$FINAL_RESULT_JSON")"
+              if [[ -n "$reason" ]]; then
+                echo "- **Reason:** ${reason}"
+              fi
+              if [[ "$PACKAGE_OUTCOME" == "failure" ]]; then
+                echo "- **Packaging:** Failed (`diagnostics`)"
+              fi
+            else
+              echo "- **Outcome:** ${HARNESS_OUTCOME}"
+              echo "- **Category:** \`unknown\` (final-result.json unavailable)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
