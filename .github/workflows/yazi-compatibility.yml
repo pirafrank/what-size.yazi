@@ -84,6 +84,8 @@ jobs:
           sudo apt-get install --yes tmux jq
 
       - name: Install Yazi with poof
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: poof install sxyazi/yazi -t "${{ matrix.yazi-version }}"
       - name: Run Yazi compatibility harness
         env:
@@ -152,6 +154,8 @@ jobs:
           sudo apt-get install --yes tmux jq
 
       - name: Install Yazi with poof
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: poof install sxyazi/yazi -t "${{ matrix.yazi-version }}"
       - name: Run Yazi compatibility harness
         env:
