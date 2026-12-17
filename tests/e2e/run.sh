@@ -86,6 +86,14 @@ capture_failure_evidence() {
             tmux -L "$TMUX_SOCKET" -f "$TMUX_CONF" list-panes -t "$SESSION" -F \
                 'pane_dead=#{pane_dead} exit_status=#{pane_dead_status} signal=#{pane_dead_signal} command=#{pane_current_command}' \
                 > "$TEST_ROOT/diagnostics/pane-status.txt" 2>/dev/null || true
+            if check_pane_alive >/dev/null 2>&1 && [[ -n "${YA_PATH:-}" ]]; then
+                "${YA_PATH}" emit-to "$CLIENT_ID" tasks:show >/dev/null 2>&1 || true
+                sleep 0.2
+                "${YA_PATH}" emit-to "$CLIENT_ID" tasks:inspect >/dev/null 2>&1 || true
+                sleep 0.2
+                tmux -L "$TMUX_SOCKET" -f "$TMUX_CONF" capture-pane -t "$SESSION" -p -J \
+                    > "$TEST_ROOT/diagnostics/screens/99-task-inspect.txt" 2>/dev/null || true
+            fi
         fi
     fi
 
