@@ -30,6 +30,9 @@ jobs:
         with:
           packages: |
             JohnnyMorganz/StyLua
+          # Explicit token so package downloads stay authenticated and are not
+          # rate limited, mirroring the GITHUB_TOKEN fix in the Yazi workflows.
+          token: ${{ github.token }}
 
       - name: Setup Lua
         uses: leafo/gh-actions-lua@v12
