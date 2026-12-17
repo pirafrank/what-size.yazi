@@ -128,7 +128,7 @@ jobs:
       - id: upload
         name: Upload diagnostics
         if: always() && steps.harness.outcome == 'failure'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: what-size-yazi-${{ matrix.yazi-version }}-run${{ github.run_id }}-att${{ github.run_attempt }}-diagnostics
           path: |
@@ -283,7 +283,7 @@ jobs:
       - id: upload
         name: Upload diagnostics
         if: always() && steps.harness.outcome == 'failure'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: what-size-yazi-${{ matrix.yazi-version }}-run${{ github.run_id }}-att${{ github.run_attempt }}-diagnostics
           path: |
