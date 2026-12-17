@@ -84,7 +84,7 @@ capture_failure_evidence() {
             tmux -L "$TMUX_SOCKET" -f "$TMUX_CONF" capture-pane -t "$SESSION" -p -J \
                 > "$TEST_ROOT/diagnostics/screens/99-failure.txt" 2>/dev/null || true
             tmux -L "$TMUX_SOCKET" -f "$TMUX_CONF" list-panes -t "$SESSION" -F \
-                'pane_dead=#{pane_dead} exit_status=#{pane_dead_status} command=#{pane_current_command}' \
+                'pane_dead=#{pane_dead} exit_status=#{pane_dead_status} signal=#{pane_dead_signal} command=#{pane_current_command}' \
                 > "$TEST_ROOT/diagnostics/pane-status.txt" 2>/dev/null || true
         fi
     fi
@@ -369,7 +369,29 @@ elif [[ "$LAST_PANE_STATE" == "missing" ]]; then
     exit 1
 fi
 
-if [[ -z "${LAST_PANE_EXIT_STATUS:-}" || "$LAST_PANE_EXIT_STATUS" == "unknown" || "$LAST_PANE_EXIT_STATUS" != "0" ]]; then
+if [[ "${LAST_PANE_EXIT_STATUS:-}" == "unknown" ]]; then
+    # tmux can report pane_dead=1 on PTY EOF slightly before SIGCHLD populates
+    # pane_dead_status, or leave pane_dead_status empty in some environments.
+    status_deadline=$((SECONDS + 1))
+    while (( SECONDS < status_deadline )); do
+        sleep 0.1
+        check_pane_alive || true
+        if [[ "${LAST_PANE_EXIT_STATUS:-unknown}" != "unknown" ]]; then
+            break
+        fi
+    done
+fi
+
+if [[ "${LAST_PANE_EXIT_STATUS:-}" == "unknown" ]]; then
+    pane_dead_signal="$(tmux_cmd list-panes -t "$SESSION" -F '#{pane_dead_signal}' 2>/dev/null | head -n1 || true)"
+    if [[ -n "$pane_dead_signal" ]]; then
+        FAILURE_CATEGORY="functional_candidate"
+        FAILURE_REASON="Yazi terminated by signal: $pane_dead_signal"
+        echo "$FAILURE_REASON" >&2
+        exit 1
+    fi
+    echo "Warning: tmux reported pane_dead=1 with empty pane_dead_status and no signal; continuing." >&2
+elif [[ -z "${LAST_PANE_EXIT_STATUS:-}" || "$LAST_PANE_EXIT_STATUS" != "0" ]]; then
     FAILURE_CATEGORY="functional_candidate"
     FAILURE_REASON="Yazi exited with unexpected status: ${LAST_PANE_EXIT_STATUS:-unknown}"
     echo "$FAILURE_REASON" >&2

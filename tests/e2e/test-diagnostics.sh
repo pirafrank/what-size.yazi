@@ -82,7 +82,14 @@ if [[ "\${1:-}" == "emit-to" ]]; then
             fi
             ;;
         quit)
-            echo "1 0" > "\$STUB_STATE/list_panes"
+            if [[ "\${STUB_MODE:-}" == "empty_quit_status" ]]; then
+                echo "1" > "\$STUB_STATE/list_panes"
+            elif [[ "\${STUB_MODE:-}" == "signal_quit" ]]; then
+                echo "1" > "\$STUB_STATE/list_panes"
+                echo "11" > "\$STUB_STATE/dead_signal"
+            else
+                echo "1 0" > "\$STUB_STATE/list_panes"
+            fi
             ;;
     esac
     exit 0
@@ -130,7 +137,11 @@ case "$cmd" in
         [[ "$(cat "$STUB_STATE/has_session" 2>/dev/null || echo 1)" == "0" ]]
         ;;
     list-panes)
-        cat "$STUB_STATE/list_panes"
+        if [[ "$*" == *"pane_dead_signal"* && "$*" != *"pane_dead "* ]]; then
+            cat "$STUB_STATE/dead_signal" 2>/dev/null || true
+        else
+            cat "$STUB_STATE/list_panes"
+        fi
         ;;
     capture-pane)
         cat "$STUB_STATE/screen"
@@ -244,5 +255,27 @@ TEST_ROOT="$env8/test-root" YAZI_VERSION="v26.9.1" HARNESS_OUTCOME="failure" GIT
 ls "$env8/out"/what-size-yazi-v26.9.1-*-diagnostics.tar.gz >/dev/null
 assert_eq "unknown" "$(jq -r '.category' "$env8/test-root/diagnostics/result.json")" "fallback result.json created"
 echo "PASS: package-diagnostics without failed marker"
+
+# 9. Empty pane_dead_status with no signal on quit -> passes (tmux 3.4 race/behavior)
+env9="$(make_stub_env empty_quit_status)"
+write_poof_stub "$env9/bin"
+write_yazi_ya_stubs "$env9/bin" "26.9.1"
+write_tmux_stub "$env9/bin"
+PATH="$env9/bin" STUB_STATE="$env9/state" STUB_MODE="empty_quit_status" YAZI_VERSION="v26.9.1" TEST_ROOT="$env9/test-root" "$SCRIPT_DIR/run.sh" >/dev/null 2>&1
+assert_eq "pass" "$(jq -r '.outcome' "$env9/test-root/diagnostics/result.json")" "empty quit status passes"
+echo "PASS: empty pane_dead_status on quit passes"
+
+# 10. Signal termination on quit -> fails as functional_candidate
+env10="$(make_stub_env signal_quit)"
+write_poof_stub "$env10/bin"
+write_yazi_ya_stubs "$env10/bin" "26.9.1"
+write_tmux_stub "$env10/bin"
+set +e
+PATH="$env10/bin" STUB_STATE="$env10/state" STUB_MODE="signal_quit" YAZI_VERSION="v26.9.1" TEST_ROOT="$env10/test-root" "$SCRIPT_DIR/run.sh" >/dev/null 2>&1
+rc=$?
+set -e
+assert_eq "1" "$rc" "signal quit exits 1"
+assert_eq "functional_candidate" "$(jq -r '.category' "$env10/test-root/diagnostics/result.json")" "signal quit category"
+echo "PASS: signal termination on quit fails"
 
 echo "All diagnostics and retry regression tests passed."
