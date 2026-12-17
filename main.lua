@@ -92,12 +92,32 @@ local function get_total_size(items)
       })
       return nil
     end
-    while true do
-      local next = it:recv()
-      if next then
+    local has_recv, recv_fn = pcall(function()
+      return it.recv
+    end)
+    if has_recv and recv_fn then
+      while true do
+        local next = it:recv()
+        if next then
+          total = total + next
+        else
+          break
+        end
+      end
+    else
+      -- Yazi #4483+ changed fs.calc_size() to return a callable iterator
+      -- yielding (size, nil) or (false, err) instead of :recv().
+      for next, iter_err in it do
+        if not next then
+          ya.notify({
+            title = "What size",
+            content = "Failed to calculate size: " .. tostring(iter_err or "unknown error"),
+            timeout = 5,
+            level = "error",
+          })
+          return nil
+        end
         total = total + next
-      else
-        break
       end
     end
   end
