@@ -92,7 +92,10 @@ local function get_total_size(items)
       })
       return nil
     end
-    if type(it) == "userdata" and it.recv then
+    local has_recv, recv_fn = pcall(function()
+      return it.recv
+    end)
+    if has_recv and recv_fn then
       while true do
         local next = it:recv()
         if next then
