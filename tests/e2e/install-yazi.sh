@@ -21,14 +21,14 @@ fi
 
 export YAZI_PATH YA_PATH
 
-if ! yazi --version > "$TEST_ROOT/diagnostics/yazi-version.txt" 2>&1; then
+if ! YAZI_LOG="" yazi --version > "$TEST_ROOT/diagnostics/yazi-version.txt" 2>&1; then
     FAILURE_CATEGORY="binary_validation"
     FAILURE_REASON="Failed to run yazi --version"
     echo "$FAILURE_REASON" >&2
     exit 1
 fi
 
-if ! ya --version > "$TEST_ROOT/diagnostics/ya-version.txt" 2>&1; then
+if ! YAZI_LOG="" ya --version > "$TEST_ROOT/diagnostics/ya-version.txt" 2>&1; then
     FAILURE_CATEGORY="binary_validation"
     FAILURE_REASON="Failed to run ya --version"
     echo "$FAILURE_REASON" >&2
@@ -36,7 +36,7 @@ if ! ya --version > "$TEST_ROOT/diagnostics/ya-version.txt" 2>&1; then
 fi
 
 extract_version() {
-    grep -Eo '([0-9]+\.){2}[0-9]+|nightly' | head -n1 || true
+    grep -v '^Running with log level ' | grep -Eo '([0-9]+\.){2}[0-9]+|nightly' | head -n1 || true
 }
 
 yazi_version="$(extract_version < "$TEST_ROOT/diagnostics/yazi-version.txt")"

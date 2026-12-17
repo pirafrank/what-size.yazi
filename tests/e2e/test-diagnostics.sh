@@ -44,6 +44,9 @@ write_yazi_ya_stubs() {
     local ver="${2:-26.9.1}"
     cat > "$bin/yazi" <<EOF
 #!/usr/bin/env bash
+if [[ -n "\${YAZI_LOG:-}" ]]; then
+    echo "Running with log level \\\`yazi=DEBUG\\\`, logs are written to \\"\$TEST_ROOT/home/.local/state/yazi/yazi.log\\""
+fi
 echo "Yazi $ver (stub)"
 EOF
     cat > "$bin/ya" <<EOF
@@ -277,5 +280,15 @@ set -e
 assert_eq "1" "$rc" "signal quit exits 1"
 assert_eq "functional_candidate" "$(jq -r '.category' "$env10/test-root/diagnostics/result.json")" "signal quit category"
 echo "PASS: signal termination on quit fails"
+
+# 11. Nightly version parsing ignores 'nightly' in TEST_ROOT / YAZI_LOG banner
+env11="$(make_stub_env nightly_parse)"
+write_poof_stub "$env11/bin"
+write_yazi_ya_stubs "$env11/bin" "26.9.1"
+write_tmux_stub "$env11/bin"
+PATH="$env11/bin" STUB_STATE="$env11/state" YAZI_VERSION="nightly" TEST_ROOT="$env11/test-root-nightly" "$SCRIPT_DIR/run.sh" >/dev/null 2>&1
+assert_eq "pass" "$(jq -r '.outcome' "$env11/test-root-nightly/diagnostics/result.json")" "nightly run passes"
+assert_eq "26.9.1" "$(jq -r '.yazi_resolved_version' "$env11/test-root-nightly/diagnostics/result.json")" "nightly resolved version parsed"
+echo "PASS: nightly version parsing ignores TEST_ROOT path"
 
 echo "All diagnostics and retry regression tests passed."
