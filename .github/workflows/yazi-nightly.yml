@@ -27,6 +27,8 @@ jobs:
           sudo apt-get install --yes tmux
 
       - name: Install Yazi nightly with poof
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: poof install sxyazi/yazi -t nightly
       - name: Run Yazi nightly compatibility harness
         env:
